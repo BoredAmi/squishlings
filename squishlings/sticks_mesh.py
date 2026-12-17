@@ -13,6 +13,19 @@ segment whose capsule its centroid is deepest in (smallest distance to the axis 
 Labelling tets instead of fragmenting the CAD keeps gmsh away from the slivers that overlapping capsules make
 (fragmenting failed on 16 of 20 random creatures). The labelled mesh is written as one discrete volume entity
 and 3D physical group per region, in millimetres; the scenario loads it with ``scale: 0.001``.
+
+Cables (``StickSpace.actuation == "cable"``, the buildable creature). A muscle segment is then passive tissue of
+its ``mat`` with a cable along it, pulled by its group's servo (stroke-controlled softsim ``type: cable``, tendon
+``stiffness``), instead of an active stress:
+
+- without ``bend``: one cable on the segment's lower side (``-up``, 0.55 r off the axis);
+- with ``bend``: a second cable on the upper side. Both hang on the same servo pulley, so one is reeled in while
+  the other pays out (slack): strokes ``amp * max(0, sin)`` and ``amp * max(0, -sin)``, sin = ``sin(2 pi freq
+  (t - start) + phase_g)``; the lower one gets ``max(0, sin)`` without ``bend`` too;
+- each cable runs from the segment's start (where a Bowden sheath ends: softsim's motor point, so the cable acts
+  on this segment only) to a stiff **washer** at its far end (region ``w<i>``: the tets within a quarter of the
+  length, at least 5 mm, of the end and 0.85 r of the axis; Young's modulus ``StickSpace.washer``). A cable
+  anchored in soft silicone would pull its end point into the material.
 """
 
 from __future__ import annotations
@@ -42,7 +55,16 @@ def _rotvec(R: np.ndarray) -> np.ndarray:
     return Rotation.from_matrix(R).as_rotvec()
 
 
-def label_tets(centroids: np.ndarray, segs: list[Placed]) -> list[str]:
+CABLE_OFFSET = 0.55   # cable distance from the segment axis / radius
+WASHER_RADIUS = 0.85  # washer radius / segment radius
+
+
+def washer_depth(length: float) -> float:
+    """Axial depth [mm] of a cable segment's end washer."""
+    return max(0.25 * length, 5.0)
+
+
+def label_tets(centroids: np.ndarray, segs: list[Placed], cable: bool = False) -> list[str]:
     """Region of each tet centroid (see module docstring)."""
     score = np.empty((len(centroids), len(segs)))
     for j, s in enumerate(segs):
@@ -53,7 +75,13 @@ def label_tets(centroids: np.ndarray, segs: list[Placed]) -> list[str]:
     labels = []
     for c, j in zip(centroids, owner):
         s = segs[j]
-        if not s.muscle:
+        if cable:
+            v = c - s.start
+            t = float(v @ s.axis)
+            near_end = s.length - washer_depth(s.length) <= t <= s.length
+            inside = np.linalg.norm(v - t * s.axis) <= WASHER_RADIUS * s.radius
+            labels.append(f"w{s.index}" if s.muscle and near_end and inside else s.mat)
+        elif not s.muscle:
             labels.append(s.mat)
         elif s.bend:
             labels.append(f"m{s.index}" + ("e" if (c - s.start) @ s.R[:, 2] >= 0 else "f"))
@@ -62,9 +90,9 @@ def label_tets(centroids: np.ndarray, segs: list[Placed]) -> list[str]:
     return labels
 
 
-def build_mesh(g: StickGenome, path: Path, size: float = 3.0) -> dict[str, Any]:
-    """Mesh the creature to ``path`` (.msh, mm). Returns the regions' tet counts and the placed segments.
-    Raises :class:`MeshError` if gmsh cannot build or mesh it."""
+def build_mesh(g: StickGenome, path: Path, size: float = 3.0, cable: bool = False) -> dict[str, Any]:
+    """Mesh the creature to ``path`` (.msh, mm). Returns the regions' tet counts, the placed segments and the
+    mesh's bounding box (``lo``, ``hi``, mm). Raises :class:`MeshError` if gmsh cannot build or mesh it."""
     import gmsh
 
     segs = place(g)
@@ -107,7 +135,9 @@ def build_mesh(g: StickGenome, path: Path, size: float = 3.0) -> dict[str, Any]:
         index = np.full(int(tags.max()) + 1, -1)
         index[tags.astype(np.int64)] = np.arange(len(tags))
         pts = xyz.reshape(-1, 3)
-        labels = np.array(label_tets(pts[index[tet_nodes]].mean(axis=1), segs))
+        labels = np.array(label_tets(pts[index[tet_nodes]].mean(axis=1), segs, cable))
+        used = pts[index[np.unique(tet_nodes)]]
+        box = {"lo": [float(v) for v in used.min(axis=0)], "hi": [float(v) for v in used.max(axis=0)]}
 
         gmsh.model.add("labelled")
         regions = sorted(set(labels))
@@ -127,13 +157,75 @@ def build_mesh(g: StickGenome, path: Path, size: float = 3.0) -> dict[str, Any]:
         raise MeshError(str(exc)) from None
     finally:
         gmsh.finalize()
-    return {"tets": tets, "segments": segs}
+    return {"tets": tets, "segments": segs, **box}
+
+
+CABLE_DT = 0.02  # s between a cable's stroke schedule points (gaits are at most a few Hz)
+# m between a cable's via points: softsim's explicit-force check scales with tension / spacing, and at 6 mm (the
+# default, the mesh size) a 100 N/m tendon is refused above ~15 mm of stroke; 12 mm allows 30 mm
+CABLE_SPACING = 0.012
+
+
+def cable_paths(s: Placed) -> list[tuple[str, float, np.ndarray]]:
+    """A muscle segment's cables (mm, mesh frame): ``(suffix, side, path)``; side -1 is the lower (``-up``) cable,
+    pulled while the group's sine is positive."""
+    anchor = s.length - 0.5 * washer_depth(s.length)
+    sides = [("f", -1.0), ("e", 1.0)] if s.bend else [("", -1.0)]
+    return [(suf, side, np.array([s.start + side * CABLE_OFFSET * s.radius * s.R[:, 2],
+                                  s.start + anchor * s.axis + side * CABLE_OFFSET * s.radius * s.R[:, 2]]))
+            for suf, side in sides]
+
+
+def stroke_schedule(amp_mm: float, freq: float, phase: float, sign: float, start: float, duration: float
+                    ) -> list[list[float]]:
+    """``[[t, stroke m], ...]``: ``amp * max(0, sign * sin(2 pi freq (t - start) + phase))`` from ``start`` on."""
+    t = np.arange(0.0, duration + CABLE_DT / 2, CABLE_DT)
+    s = 1e-3 * amp_mm * np.maximum(0.0, sign * np.sin(2 * math.pi * freq * (t - start) + phase))
+    s[t < start] = 0.0
+    return [[round(float(a), 4), round(float(b), 7)] for a, b in zip(t, s)]
+
+
+def _cable_scenario(raw: dict[str, Any], g: StickGenome, segs: list[Placed], regions: set[str],
+                    tissues: dict[str, Any], start: float, space: Any, box: dict[str, list[float]]) -> None:
+    from softsim.config.units import parse_quantity
+
+    lo, hi = np.asarray(box["lo"]), np.asarray(box["hi"])
+    shift = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]])  # what `center: base` subtracts
+    duration = float(parse_quantity(raw.get("simulation", {}).get("duration", "3 s"), "time"))
+    zones = [{"name": f"tissue_{lab}", "material": card, "region": lab}
+             for lab, card in tissues.items() if lab != "a" and lab in regions]
+    actuators = []
+    for s in segs:
+        if not s.muscle:
+            continue
+        if f"w{s.index}" in regions:
+            zones.append({"name": f"washer_{s.index}", "region": f"w{s.index}",
+                          "material": {"preset": tissues[s.mat], "elastic": {
+                              "model": "stable_neo_hookean", "youngs_modulus": float(space.washer),
+                              "poisson_ratio": 0.45}}})
+        phase = g.phases[s.muscle - 1]
+        for suf, side, path in cable_paths(s):
+            actuators.append({"name": f"c{s.index}{suf}", "type": "cable", "control": "stroke",
+                              "stiffness": float(space.stiffness), "spacing": CABLE_SPACING,
+                              "path": [[float(v) for v in 1e-3 * (p - shift)] for p in path],
+                              "schedule": stroke_schedule(g.amplitude, g.frequency, phase, -side, start, duration)})
+    raw["body"]["zones"] = zones
+    raw["actuators"] = actuators
 
 
 def scenario(g: StickGenome, msh: Path, segs: list[Placed], regions: set[str], base: dict[str, Any],
-             tissues: dict[str, Any], start: float) -> dict[str, Any]:
-    """The locomotion scenario of a meshed creature: ``base`` with the creature's body, zones and muscles."""
+             tissues: dict[str, Any], start: float, space: Any = None,
+             box: dict[str, list[float]] | None = None) -> dict[str, Any]:
+    """The locomotion scenario of a meshed creature: ``base`` with the creature's body, zones and muscles (or, with
+    a cable ``space``, cables and washers; ``box`` is then the mesh's bounding box from :func:`build_mesh`)."""
     raw = copy.deepcopy(base)
+    if space is not None and space.actuation == "cable":
+        if box is None:
+            raise ValueError("cable creature: the mesh's bounding box is needed to place the cables")
+        raw["body"] = {**raw.get("body", {}), "name": "creature", "material": tissues["a"],
+                       "geometry": {"type": "mesh_file", "path": str(msh), "scale": 0.001, "center": "base"}}
+        _cable_scenario(raw, g, segs, regions, tissues, start, space, box)
+        return raw
     zones, actuators = [], []
     for lab, card in tissues.items():
         if lab != "a" and lab in regions:
@@ -176,11 +268,14 @@ def run_sticks(task: dict[str, Any]) -> dict[str, Any]:
     from squishlings._jobs import run_summary
     from squishlings.sticks import from_text
 
-    g = from_text(task["text"], space_from_dict(task["space"]))
+    space = space_from_dict(task["space"])
+    g = from_text(task["text"], space)
     msh = Path(task["mesh"])
     msh.parent.mkdir(parents=True, exist_ok=True)
     regions = msh.with_suffix(".regions.json")
-    if not (regions.is_file() and msh.is_file()):
+    boxfile = msh.with_suffix(".box.json")
+    cable = space.actuation == "cable"
+    if not (regions.is_file() and msh.is_file() and (boxfile.is_file() or not cable)):
         txt = msh.with_suffix(".txt")
         txt.write_text(g.text)
         try:
@@ -194,8 +289,10 @@ def run_sticks(task: dict[str, Any]) -> dict[str, Any]:
         if "tets" not in out:
             return {"error": f"mesh: {out.get('error', 'unknown')}"}
         regions.write_text(json.dumps(out["tets"]))
+        boxfile.write_text(json.dumps({"lo": out["lo"], "hi": out["hi"]}))
     tets = json.loads(regions.read_text())
-    raw = scenario(g, msh, place(g), set(tets), task["base"], task["tissues"], task["start"])
+    raw = scenario(g, msh, place(g), set(tets), task["base"], task["tissues"], task["start"], space,
+                   json.loads(boxfile.read_text()) if cable else None)
     raw["name"] = task["name"]
     if task.get("terrains"):
         from squishlings.terrain import evaluate
@@ -229,11 +326,11 @@ def main(argv: list[str] | None = None) -> int:
     for joint in (JOINT, *RETRY_JOINTS):
         JOINT = joint
         try:
-            out = build_mesh(g, Path(a.msh), a.size)
+            out = build_mesh(g, Path(a.msh), a.size, cable=space.actuation == "cable")
         except MeshError as exc:
             errors.append(f"joint {joint}: {exc}")
             continue
-        print(json.dumps({"tets": out["tets"], "joint": joint}))
+        print(json.dumps({"tets": out["tets"], "joint": joint, "lo": out["lo"], "hi": out["hi"]}))
         return 0
     print(json.dumps({"error": "; ".join(errors)}))
     return 1

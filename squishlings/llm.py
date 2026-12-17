@@ -33,15 +33,26 @@ _RULES = """You design soft robots made of silicone capsules (sticks) that {task
   first line is the root; it lies along +x. A child grows from its parent's far end.
 - len {len_lo:g}-{len_hi:g} mm, r {r_lo:g}-{r_hi:g} mm. mat=a: soft Ecoflex 00-30, mat=b: stiffer Dragon Skin 10.
 - yaw turns left/right about the parent's up axis, pitch tilts up (+) or down (-), {p_lo:g} to {p_hi:g} deg.
-- muscle=g makes the segment muscle group g; it contracts along its length. With bend it is split lengthwise into
-  two halves driven in antiphase, so it curls; roll rotates the plane it curls in.
-- sym adds a mirrored copy of the segment and its whole subtree (a left/right pair). Do not use sym on a segment
+{muscle_rule}- sym adds a mirrored copy of the segment and its whole subtree (a left/right pair). Do not use sym on a segment
   that points straight ahead or back (yaw 0 or 180): its mirror lands on itself.
 - At most {max_segments} segments in total (a sym copy counts), at most {max_depth} levels below the root.
-- The footer, after a line "---", drives the muscles: group g contracts with amp * sin(2 pi freq t + phase_g).
-  freq {f_lo:g}-{f_hi:g} Hz, amp {a_lo:g}-{a_hi:g} Pa, phases in radians, one per group ({n_muscles} groups).
-- The body is cut flat 1.5 mm above its lowest point, so the lowest segments are its feet.
+{footer_rule}- The body is cut flat 1.5 mm above its lowest point, so the lowest segments are its feet.
 - Write plain decimal numbers only (no expressions such as pi or 1.2+3.14)."""
+
+_MUSCLE_RULES = ('''- muscle=g makes the segment muscle group g; it contracts along its length. With bend it is split lengthwise into
+  two halves driven in antiphase, so it curls; roll rotates the plane it curls in.
+''', '''- The footer, after a line "---", drives the muscles: group g contracts with amp * sin(2 pi freq t + phase_g).
+  freq {f_lo:g}-{f_hi:g} Hz, amp {a_lo:g}-{a_hi:g} Pa, phases in radians, one per group ({n_muscles} groups).
+''')
+# cable mode (``muscle: {type: cable}``): the buildable creature, one servo per group pulling cables
+_CABLE_RULES = ("""- muscle=g makes the segment muscle group g: servo g pulls a cable that runs inside the segment along its lower
+  side, so the segment curls down and springs back. With bend it has a second cable on its upper side, pulled in
+  antiphase, so it curls both ways; roll rotates the plane it curls in. One servo drives all segments of a group.
+""", """- The footer, after a line "---", drives the servos: servo g pulls its cable by
+  amp * max(0, sin(2 pi freq t + phase_g)), with bend the upper cable by amp * max(0, -sin(...)).
+  freq {f_lo:g}-{f_hi:g} Hz, amp {a_lo:g}-{a_hi:g} mm of servo stroke (through a spring, so a stiff segment curls
+  less), phases in radians, one per group ({n_muscles} groups).
+""")
 
 _ASK = """Propose ONE modified robot that you expect to travel further than the parent. Change the body, not only
 the numbers: add, remove or move limbs, change what is a muscle, or change the symmetry, and adjust the footer to
@@ -82,7 +93,11 @@ class LLMMutator:
                     row = json.loads(line)
                     self._answers[row["id"]] = row
         s = self.space
+        rules = _CABLE_RULES if s.actuation == "cable" else _MUSCLE_RULES
+        fmt = dict(n_muscles=s.n_muscles, f_lo=s.frequency[0], f_hi=s.frequency[1], a_lo=s.amplitude[0],
+                   a_hi=s.amplitude[1])
         self._system = _RULES.format(
+            muscle_rule=rules[0], footer_rule=rules[1].format(**fmt),
             task=self.task, n_muscles=s.n_muscles, len_lo=s.length[0], len_hi=s.length[1], r_lo=s.radius[0], r_hi=s.radius[1],
             p_lo=s.pitch[0], p_hi=s.pitch[1], max_segments=s.max_segments, max_depth=s.max_depth,
             f_lo=s.frequency[0], f_hi=s.frequency[1], a_lo=s.amplitude[0], a_hi=s.amplitude[1])

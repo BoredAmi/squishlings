@@ -8,11 +8,12 @@ A genome is a tree of segments written as indented text, one segment per line, p
     ---
     freq=4 amp=8000 phases=0,3.142,0,0
 
-Lengths and radii in mm, angles in degrees, amplitude in Pa. The root lies along +x. A child grows from its
-parent's far end, turned by ``yaw`` (about the parent's up) and then ``pitch``. ``sym`` adds the mirror image of
-the node's subtree across the parent's vertical plane. ``muscle=g`` makes the segment muscle group ``g``: ``bend``
-splits it lengthwise into two halves driven in antiphase (it curls in the plane set by ``roll``), otherwise it
-contracts along its axis.
+Lengths and radii in mm, angles in degrees, amplitude in Pa (with ``StickSpace.actuation == "cable"``: the servo
+stroke in mm, and each muscle is a cable instead of an active stress; :mod:`squishlings.sticks_mesh`). The root
+lies along +x. A child grows from its parent's far end, turned by ``yaw`` (about the parent's up) and then
+``pitch``. ``sym`` adds the mirror image of the node's subtree across the parent's vertical plane. ``muscle=g``
+makes the segment muscle group ``g``: ``bend`` splits it lengthwise into two halves driven in antiphase (it curls in
+the plane set by ``roll``), otherwise it contracts along its axis.
 
 The text is the canonical form: :func:`repair` clamps every value to the :class:`StickSpace`, rounds it, and prunes
 the tree to the size limits, and the key is the hash of the printed text. Everything random comes from the
@@ -44,6 +45,10 @@ class StickSpace:
     scalar_sigma: float = 0.15
     angle_sigma: float = 25.0
     muscle_rate: float = 0.5               # share of random segments that are muscle
+    actuation: str = "muscle"              # "muscle": active stress (amplitude in Pa); "cable": servo-pulled cables
+                                           # (amplitude: servo stroke in mm; sticks_mesh, "Cables")
+    stiffness: float = 300.0               # cable mode: tendon stiffness [N/m]
+    washer: float = 5e6                    # cable mode: Young's modulus of the stiff cable anchors [Pa]
 
 
 @dataclass
@@ -211,8 +216,9 @@ def repair(g: StickGenome, space: StickSpace) -> StickGenome:
         else:
             parent.children.remove(leaf)
     phases = tuple(round(float(p) % (2 * math.pi), 3) for p in g.phases)
+    amp = _clip(g.amplitude, space.amplitude)
     return StickGenome(root, phases, round(_clip(g.frequency, space.frequency), 2),
-                       float(round(_clip(g.amplitude, space.amplitude), -1)), g.parents)
+                       float(round(amp, 1 if space.actuation == "cable" else -1)), g.parents)
 
 
 # -- operators ---------------------------------------------------------------------------------------------------

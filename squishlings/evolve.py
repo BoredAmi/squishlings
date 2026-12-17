@@ -101,7 +101,7 @@ _JOB_FIELDS = {"scenario", "backend", "overrides", "genome", "evolution", "fitne
                "terrains"}
 _GENOME_FIELDS = {"friction", "shape", "voxel", "tissues", "muscle", "min_cells", "max_cells", "fill", "muscle_fraction",
                   "subdivide", "cell_rate", "phase_sigma", "direction_rate", "scalar_sigma"}
-_MUSCLE_FIELDS = {"material", "groups", "frequency", "amplitude", "start"}
+_MUSCLE_FIELDS = {"material", "groups", "frequency", "amplitude", "start", "type", "stiffness", "washer"}
 _STICK_FIELDS = {"encoding", "tissues", "muscle", "max_segments", "max_depth", "length", "radius", "mesh_size",
                  "mesh_timeout", "muscle_rate", "phase_sigma", "scalar_sigma", "angle_sigma"}
 _EVO_FIELDS = {"method", "population", "offspring", "generations", "tournament", "crossover", "seed", "llm"}
@@ -223,7 +223,9 @@ class _Sticks:
 
         msh = self._msh(g.key, self.mesh_size)
         regions = json.loads(msh.with_suffix(".regions.json").read_text())
-        raw = scenario(g, msh, stick_ops.place(g), set(regions), self.base, self.tissues, self.start)
+        box = msh.with_suffix(".box.json")
+        raw = scenario(g, msh, stick_ops.place(g), set(regions), self.base, self.tissues, self.start, self.space,
+                       json.loads(box.read_text()) if box.is_file() else None)
         raw["name"] = name
         return raw
 
@@ -268,6 +270,8 @@ class Evolution:
         _check_keys(gspec, _STICK_FIELDS if self.encoding == "sticks" else _GENOME_FIELDS | {"encoding"}, "genome")
         mspec = dict(gspec.get("muscle") or {})
         _check_keys(mspec, _MUSCLE_FIELDS, "genome.muscle")
+        if self.encoding != "sticks" and ({"type", "stiffness", "washer"} & set(mspec)):
+            raise ConfigError("genome.muscle: type, stiffness and washer are for soft sticks (encoding: sticks)")
         tissues = tuple(gspec.get("tissues") or [base.get("body", {}).get("material", "ecoflex_00_30")])
         if not 1 <= len(tissues) <= len(TISSUE_CHARS):
             raise ConfigError(f"genome.tissues: 1 to {len(TISSUE_CHARS)} material cards")
@@ -289,12 +293,24 @@ class Evolution:
         mm = lambda key, default: tuple(1e3 * v for v in _bounds(gspec.get(key, default), "length"))  # noqa: E731
         rates = {k: float(gspec[k]) for k in ("muscle_rate", "phase_sigma", "scalar_sigma", "angle_sigma")
                  if k in gspec}
+        actuation = str(mspec.get("type", "muscle"))
+        if actuation not in ("muscle", "cable"):
+            raise ConfigError(f"genome.muscle.type: 'muscle' or 'cable', got {actuation!r}")
+        if actuation == "cable":  # amplitude is the servo stroke (a length), kept in mm like the genome's lengths
+            amplitude = tuple(1e3 * v for v in _bounds(mspec.get("amplitude", ["2 mm", "12 mm"]), "length"))
+            rates.update(actuation="cable",
+                         stiffness=float(parse_quantity(mspec.get("stiffness", "300 N/m"), "stiffness")),
+                         washer=float(parse_quantity(mspec.get("washer", "5 MPa"), "pressure")))
+        else:
+            if "stiffness" in mspec or "washer" in mspec:
+                raise ConfigError("genome.muscle: stiffness and washer are for type: cable")
+            amplitude = _bounds(mspec.get("amplitude", ["2 kPa", "15 kPa"]), "pressure")
         self.space = StickSpace(tissues=tuple(TISSUE_CHARS[: len(tissues)]), n_muscles=groups,
                                 max_segments=int(gspec.get("max_segments", 10)),
                                 max_depth=int(gspec.get("max_depth", 4)),
                                 length=mm("length", ["8 mm", "30 mm"]), radius=mm("radius", ["3 mm", "7 mm"]),
                                 frequency=_bounds(mspec.get("frequency", ["1 Hz", "8 Hz"]), "frequency"),
-                                amplitude=_bounds(mspec.get("amplitude", ["2 kPa", "15 kPa"]), "pressure"), **rates)
+                                amplitude=amplitude, **rates)
         self.enc = _Sticks(self.space, base, self.base_dir, self.output,
                            {TISSUE_CHARS[i]: card for i, card in enumerate(tissues)},
                            float(parse_quantity(mspec.get("start", "0.3 s"), "time")),

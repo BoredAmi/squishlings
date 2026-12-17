@@ -11,6 +11,11 @@ A creature scenario (a ``locomotion`` softsim config) is run on flat ground firs
 - ``sand``: a soft, damped ground (softsim ``ground.compliance``: contact ``timeconst``, ``dampratio``,
   ``solimp``): the body sinks a few mm and loses energy at every push. A continuum, not grains: no displaced
   material, no footprints. Score: ``distance``.
+- ``stairs``: irregular stairs up, ahead of the creature: steps with random ``rise`` and ``tread`` (uniform in the
+  given ranges, from a fixed ``seed``, so every creature meets the same steps), out to ``extent``. softsim's ground
+  boxes are axis-aligned, so the stairs climb along the world axis nearest the creature's flat-ground heading,
+  starting just beyond its rest footprint, and span the whole width. Score: the displacement along that axis
+  (negative when it backs away).
 
 :func:`evaluate` returns the flat summary with, per terrain, ``<terrain>/distance``, ``/final_max_z``,
 ``/flipped`` (or ``/error``), plus ``terrain_mean`` and ``terrain_min`` over flat and every terrain (-inf if any run
@@ -31,9 +36,12 @@ DEFAULTS: dict[str, dict[str, Any]] = {
     "slope": {"angle": "8 deg"},
     "ridges": {"height": "3 mm", "width": "6 mm", "spacing": "40 mm", "extent": "1.5 m"},
     "sand": {"timeconst": "20 ms", "dampratio": 1.0, "solimp": [0.5, 0.95, 0.005]},
+    "stairs": {"rise": ["3 mm", "8 mm"], "tread": ["40 mm", "100 mm"], "extent": "0.6 m", "seed": 1},
 }
 _DIMENSIONS = {"angle": "angle", "height": "length", "width": "length", "spacing": "length", "extent": "length",
-               "timeconst": "time"}
+               "timeconst": "time", "rise": "length", "tread": "length"}
+_RANGES = ("rise", "tread")
+TRANSFER = ("slope", "ridges", "sand")  # the transfer test's default grounds (README, "Terrain"); stairs on request  # [low, high]
 _KEEP = ("distance", "distance_x", "distance_y", "final_max_z", "flipped")
 
 
@@ -58,6 +66,14 @@ def parse(spec: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
                 si[k] = [float(x) for x in v]
                 if len(si[k]) != 3:
                     raise TerrainError(f"terrains.{name}.solimp: three numbers")
+            elif k in _RANGES:
+                if not isinstance(v, (list, tuple)) or len(v) != 2:
+                    raise TerrainError(f"terrains.{name}.{k}: [low, high], got {v!r}")
+                si[k] = [float(parse_quantity(x, _DIMENSIONS[k])) for x in v]
+                if not 0 < si[k][0] <= si[k][1]:
+                    raise TerrainError(f"terrains.{name}.{k}: need 0 < low <= high, got {v!r}")
+            elif k == "seed":
+                si[k] = int(v)
             else:
                 si[k] = float(parse_quantity(v, _DIMENSIONS.get(k, "dimensionless")) if k in _DIMENSIONS else v)
                 if si[k] <= 0:
@@ -77,6 +93,10 @@ def describe(terrains: dict[str, dict[str, Any]]) -> str:
                          f"in both directions")
         elif name == "sand":
             parts.append("soft sand-like ground that the body sinks into")
+        elif name == "stairs":
+            parts.append(f"irregular stairs ({1e3 * p['rise'][0]:.0f}-{1e3 * p['rise'][1]:.0f} mm rises, "
+                         f"{1e3 * p['tread'][0]:.0f}-{1e3 * p['tread'][1]:.0f} mm treads), climbed in its own "
+                         f"direction")
     return ", ".join(parts[:-1]) + " and " + parts[-1] if len(parts) > 1 else parts[0]
 
 
@@ -110,6 +130,39 @@ def ridge_boxes(p: dict[str, Any], center: tuple[float, float], clear: float) ->
     return boxes
 
 
+def stairs_axis(flat: dict[str, float]) -> tuple[int, float]:
+    """``(axis, sign)``: the world axis (0 = x, 1 = y) and direction nearest the flat-ground heading."""
+    ux, uy = heading(flat)
+    return (0, math.copysign(1.0, ux)) if abs(ux) >= abs(uy) else (1, math.copysign(1.0, uy))
+
+
+def stair_steps(p: dict[str, Any]) -> list[tuple[float, float, float]]:
+    """``[(start, tread, height above the ground), ...]`` from the first step's edge, out to ``extent``."""
+    import random
+
+    rng = random.Random(p["seed"])
+    steps, x, h = [], 0.0, 0.0
+    while x < p["extent"]:
+        t, h = rng.uniform(*p["tread"]), h + rng.uniform(*p["rise"])
+        steps.append((x, t, h))
+        x += t
+    return steps
+
+
+def stair_boxes(p: dict[str, Any], center: tuple[float, float], axis: int, sign: float,
+                clear: float) -> list[dict[str, list[float]]]:
+    """The stairs as softsim ground boxes: step k is a block from the ground up to its height, ``clear`` + its
+    start from ``center`` along ``sign`` * ``axis``, as wide as ``2 extent`` across."""
+    boxes = []
+    for x, t, h in stair_steps(p):
+        mid = center[axis] + sign * (clear + x + t / 2)
+        c, hs = [0.0, 0.0, h / 2], [0.0, 0.0, h / 2]
+        c[axis], hs[axis] = mid, t / 2
+        c[1 - axis], hs[1 - axis] = center[1 - axis], p["extent"]
+        boxes.append({"center": c, "half_size": hs})
+    return boxes
+
+
 def apply(raw: dict[str, Any], name: str, p: dict[str, Any], flat: dict[str, float]) -> dict[str, Any]:
     """The creature's scenario on terrain ``name``; ``flat`` is its flat-ground summary (heading, footprint)."""
     raw = copy.deepcopy(raw)
@@ -126,6 +179,10 @@ def apply(raw: dict[str, Any], name: str, p: dict[str, Any], flat: dict[str, flo
         center = (flat.get("rest_com_x", 0.0), flat.get("rest_com_y", 0.0))
         clear = flat.get("footprint", 0.05) + p["width"] + 2e-3
         ground["obstacles"] = ridge_boxes(p, center, clear)
+    elif name == "stairs":
+        center = (flat.get("rest_com_x", 0.0), flat.get("rest_com_y", 0.0))
+        axis, sign = stairs_axis(flat)
+        ground["obstacles"] = stair_boxes(p, center, axis, sign, flat.get("footprint", 0.05) + 5e-3)
     elif name == "sand":
         ground["compliance"] = {"timeconst": p["timeconst"], "dampratio": p["dampratio"], "solimp": list(p["solimp"])}
     else:
@@ -139,6 +196,9 @@ def score(name: str, summary: dict[str, float], flat: dict[str, float]) -> float
     if name == "slope":
         ux, uy = heading(flat)
         return summary["distance_x"] * ux + summary["distance_y"] * uy
+    if name == "stairs":
+        axis, sign = stairs_axis(flat)
+        return sign * summary["distance_x" if axis == 0 else "distance_y"]
     return summary["distance"]
 
 
@@ -182,7 +242,7 @@ def run_task(task: tuple[dict[str, Any], str, dict[str, dict[str, Any]]]) -> dic
 
 def transfer(run_dirs: list[str], top: int = 3, terrains: dict[str, dict[str, Any]] | None = None,
              jobs: int = 1) -> dict[str, list[dict[str, Any]]]:
-    """Re-run the ``top`` best creatures of each finished run on flat ground and every terrain (all of them when
+    """Re-run the ``top`` best creatures of each finished run on flat ground and every terrain (``TRANSFER`` when
     ``terrains`` is None); writes ``terrain.yaml`` in each run directory and returns ``{run_dir: rows}``."""
     from pathlib import Path
 
@@ -192,7 +252,7 @@ def transfer(run_dirs: list[str], top: int = 3, terrains: dict[str, dict[str, An
     from squishlings._jobs import process_pool
     from squishlings.replay import _base_dir
 
-    terrains = parse({k: None for k in DEFAULTS}) if terrains is None else terrains
+    terrains = parse({k: None for k in TRANSFER}) if terrains is None else terrains
     index, tasks = [], []
     for run in run_dirs:
         report = load_yaml(Path(run) / "report.yaml")

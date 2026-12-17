@@ -47,11 +47,11 @@ def _replay(args: argparse.Namespace) -> int:
 def _terrain(args: argparse.Namespace) -> int:
     from softsim.config.loader import load_yaml
 
-    from squishlings.terrain import parse, transfer
+    from squishlings.terrain import TRANSFER, parse, transfer
 
     terrains = parse(load_yaml(args.terrains)) if args.terrains else None
     out = transfer(args.runs, args.top, terrains, args.jobs)
-    names = list(terrains or parse({"slope": None, "ridges": None, "sand": None}))
+    names = list(terrains or parse({k: None for k in TRANSFER}))
     print(f"{'run':28s} {'#':>2s} {'flat':>7s} " + " ".join(f"{n:>13s}" for n in names) + f" {'mean':>7s}")
     for run, rows in out.items():
         for r in rows:
@@ -105,8 +105,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--html", help="write a self-contained HTML player here")
     p.add_argument("--title", default="Squishlings", help="title of the HTML page")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override (repeatable)")
-    p.add_argument("--terrain", choices=["slope", "ridges", "sand"], help="replay on this terrain (default flat)")
-    p.add_argument("--niche", choices=["flat", "slope", "ridges", "sand"],
+    p.add_argument("--terrain", choices=["slope", "ridges", "sand", "stairs"],
+                   help="replay on this terrain (default flat)")
+    p.add_argument("--niche", choices=["flat", "slope", "ridges", "sand", "stairs"],
                    help="the best of this ground's specialist archive (runs with archive.per_terrain)")
     p.set_defaults(func=_replay)
 

@@ -258,3 +258,66 @@ def test_blown_up_creature_gets_worst_fitness(tmp_path):
     assert ev.fitness(g) == -math.inf
     ev._done[g.key] = {"distance": 0.4, "final_max_z": 0.03}
     assert ev.fitness(g) == 0.4
+
+
+def test_llm_muscle_prompt_unchanged_and_cable_prompt(tmp_path):
+    import dataclasses
+    import hashlib
+
+    from squishlings.llm import LLMMutator
+
+    system = LLMMutator("fake", StickSpace(), tmp_path / "llm.jsonl")._system
+    # the muscle-mode prompt is part of every cached LLM answer's key: it must not change
+    assert hashlib.sha256(system.encode()).hexdigest().startswith("a23a00a87cd1f901")
+    cable = LLMMutator("fake", dataclasses.replace(StickSpace(), actuation="cable", amplitude=(4.0, 30.0)),
+                       tmp_path / "llm.jsonl")._system
+    assert "servo g pulls its cable" in cable and "amp 4-30 mm" in cable and " Pa," not in cable
+
+
+def test_cable_scenario_paths_washers_and_strokes():
+    import dataclasses
+
+    from squishlings.sticks_mesh import CABLE_OFFSET, label_tets, scenario
+
+    space = dataclasses.replace(SPACE, actuation="cable", amplitude=(4.0, 30.0), stiffness=100.0)
+    g = from_text("seg len=20 r=5\n  seg len=20 r=4 muscle=1 bend\n  seg len=20 r=4 yaw=90 muscle=2\n"
+                  "---\nfreq=2 amp=10 phases=0,1", space)
+    segs = place(g)
+    # tets at a muscle segment's far end, near its axis, are its washer; elsewhere the plain material
+    pts = np.array([segs[1].end - segs[1].axis, [30, 0, 2], segs[2].end - segs[2].axis])
+    assert label_tets(pts, segs, cable=True) == ["w1", "a", "w2"]
+    raw = scenario(g, __import__("pathlib").Path("x.msh"), segs, {"a", "w1", "w2"},
+                   {"body": {}, "simulation": {"duration": "1 s"}}, {"a": "ecoflex_00_30"}, 0.2, space,
+                   {"lo": [-5, -5, -5], "hi": [45, 45, 5]})
+    acts = {a["name"]: a for a in raw["actuators"]}
+    assert set(acts) == {"c1f", "c1e", "c2"} and {z["region"] for z in raw["body"]["zones"]} == {"w1", "w2"}
+    assert all(a["type"] == "cable" and a["control"] == "stroke" and a["stiffness"] == 100.0 for a in acts.values())
+    f, e = np.array(acts["c1f"]["path"]), np.array(acts["c1e"]["path"])
+    assert f[0][2] - e[0][2] == pytest.approx(-2e-3 * CABLE_OFFSET * 4)  # lower and upper side of the segment
+    stroke_f = np.array(acts["c1f"]["schedule"])[:, 1]
+    stroke_e = np.array(acts["c1e"]["schedule"])[:, 1]
+    assert stroke_f.max() == pytest.approx(0.010, rel=0.02) and stroke_e.max() == pytest.approx(0.010, rel=0.02)
+    assert (stroke_f * stroke_e).max() == 0.0 and stroke_f.min() == 0.0  # antagonists, never pushed
+
+
+def test_tiny_cable_evolution_checks(tmp_path):
+    pytest.importorskip("mujoco")
+    pytest.importorskip("gmsh")
+    import yaml
+
+    from squishlings import Evolution
+
+    creatures = __import__("pathlib").Path(__file__).resolve().parents[1] / "squishlings" / "creatures"
+    spec = {"scenario": str(creatures / "base.yaml"), "overrides": ["simulation.duration=0.1 s", "settle=0.05 s"],
+            "genome": {"encoding": "sticks", "tissues": ["ecoflex_00_30", "dragon_skin_10"],
+                       "muscle": {"type": "cable", "groups": 2, "amplitude": ["2 mm", "10 mm"],
+                                  "stiffness": "100 N/m", "start": "0.05 s"},
+                       "max_segments": 4, "mesh_size": "4 mm"},
+            "evolution": {"population": 2, "offspring": 1, "generations": 1, "seed": 0},
+            "seeds": [str(creatures / "sticks" / "walker.txt")], "output": str(tmp_path / "out")}
+    (tmp_path / "job.yaml").write_text(yaml.safe_dump(spec))
+    evo = Evolution(tmp_path / "job.yaml")
+    report = evo.run()
+    assert report["failed"] == 0 and evo.n_simulated == 3
+    check = evo.check(top=1)
+    assert all("error" not in v for v in check["creatures"][0]["variants"].values())

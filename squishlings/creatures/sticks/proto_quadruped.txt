@@ -1,0 +1,10 @@
+# Prototype seed (jobs/proto_cable*.yaml): the Opus 5.5 terrain generalist 6c883084 (README, "Terrain") at 2x the
+# size, its muscles as servo-pulled cables, at 2 Hz.
+seg len=40 r=11 mat=a muscle=2 bend
+  seg len=34 r=8.6 mat=a yaw=-68 pitch=-30 muscle=1 bend roll=90 sym
+    seg len=22 r=6.2 mat=b pitch=-20
+  seg len=44 r=8.8 mat=a yaw=-180 pitch=-12 muscle=3 bend
+    seg len=28 r=8 mat=a yaw=-60 pitch=-44 muscle=4 sym
+      seg len=18 r=6 mat=b pitch=-25
+---
+freq=2 amp=25 phases=4.843,1.500,0.600,3.964

@@ -1,0 +1,46 @@
+# Calibration leg for the buildable (cable) creature, cast by the lab before the creature is chosen.
+# A 20 x 20 x 60 mm column of Ecoflex 00-30 (the creatures' soft tissue, mat=a), clamped at its base,
+# with a stiff 5 mm washer at the tip (as cable mode puts at a muscle segment's far end). The cable runs
+# 6 mm off the axis (0.55 r of an 11 mm leg) from the base, where the Bowden sheath ends, to the washer.
+# A servo pulls it through a 100 N/m extension spring (the tendon of jobs/proto_cable.yaml) in 5 mm
+# steps to 25 mm: 100 ms ramps, 300 ms holds. Measure the tip angle and the spring stretch (= tension
+# / 100 N/m) at each hold, with the column hanging down (gravity along it, so it barely matters), and
+# compare with this run; fitting E of the tissue card to it calibrates the creature simulations.
+#   softsim run jobs/proto_leg.yaml        (same timestep as the creatures: 1 ms)
+# Simulated (2026-12-17, uncalibrated datasheet card), at the end of each hold:
+#   stroke   5 mm   10 mm  15 mm  20 mm  25 mm
+#   tension  0.41   0.82   1.24   1.65   2.07 N    (spring stretch = 4.1 ... 20.7 mm)
+#   bend     3.9    7.8    11.6   15.3   18.9 deg  (bend_angle: tip vs base axis)
+# Most of the stroke goes into the spring: the leg shortens along the cable by only ~1 mm per 5 mm.
+scenario: actuation
+description: Cable calibration leg (20 x 20 x 60 mm Ecoflex 00-30, 5 MPa tip washer), 100 N/m tendon, 0-25 mm.
+backend: mujoco
+
+simulation:
+  timestep: 1 ms
+  duration: 2 s
+  output_rate: 100 Hz
+  gravity: [0, 0, 0]
+
+ground:
+  enabled: false
+
+body:
+  name: leg
+  geometry: {type: box, size: [20 mm, 20 mm, 60 mm]}
+  material: {preset: ecoflex_00_30}
+  mesh: {size: 3 mm, method: structured}
+  fixed: [base]
+  zones:
+    - name: washer
+      material: {preset: ecoflex_00_30, elastic: {model: stable_neo_hookean, youngs_modulus: 5 MPa, poisson_ratio: 0.45}}
+      box: [[-8.5 mm, -8.5 mm, 55 mm], [8.5 mm, 8.5 mm, 60 mm]]
+
+actuators:
+  - name: cable
+    type: cable
+    control: stroke
+    stiffness: 100 N/m
+    spacing: 12 mm
+    path: [[6 mm, 0 mm, 0 mm], [6 mm, 0 mm, 57.5 mm]]
+    schedule: [[0 ms, 0.000 mm], [25 ms, 0.732 mm], [50 ms, 2.500 mm], [75 ms, 4.268 mm], [100 ms, 5.000 mm], [400 ms, 5.000 mm], [425 ms, 5.732 mm], [450 ms, 7.500 mm], [475 ms, 9.268 mm], [500 ms, 10.000 mm], [800 ms, 10.000 mm], [825 ms, 10.732 mm], [850 ms, 12.500 mm], [875 ms, 14.268 mm], [900 ms, 15.000 mm], [1200 ms, 15.000 mm], [1225 ms, 15.732 mm], [1250 ms, 17.500 mm], [1275 ms, 19.268 mm], [1300 ms, 20.000 mm], [1600 ms, 20.000 mm], [1625 ms, 20.732 mm], [1650 ms, 22.500 mm], [1675 ms, 24.268 mm], [1700 ms, 25.000 mm], [2000 ms, 25.000 mm]]

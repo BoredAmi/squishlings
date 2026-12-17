@@ -1,0 +1,7 @@
+# Prototype seed (jobs/proto_cable*.yaml): walker.txt at 2x the size, its muscles as servo-pulled cables.
+seg len=60 r=12 mat=a
+  seg len=28 r=8 mat=a yaw=-60 pitch=-40 muscle=1 bend roll=90 sym
+    seg len=18 r=6 mat=b pitch=-30
+  seg len=40 r=9 mat=a yaw=180 pitch=-20 muscle=2 bend
+---
+freq=2 amp=25 phases=0,3.142,0,0

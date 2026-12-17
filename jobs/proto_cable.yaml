@@ -1,0 +1,34 @@
+# Buildable creatures for the prototype (README, "Building one"): soft sticks at about 2x the size of sticks_map.yaml,
+# every muscle a cable pulled by one of 4 off-board servos (Bowden cables) through a 100 N/m extension spring
+# (series-elastic: also what keeps the explicit cable forces stable at 1 ms; jobs/proto_leg.yaml calibrates it), at
+# most 3 Hz. Scored on the mean of flat ground, an 8 degree slope and irregular stairs (3-8 mm rises, seed 1: the lab
+# prints the same steps), the grounds the prototype is tested on. Random mutation only; proto_cable_llm.yaml and
+# proto_cable_claude.yaml add the language models. Three simulations of ~3-5 min per creature: ~9-10 h per arm
+# on 16 workers.
+#   squishlings evolve jobs/proto_cable.yaml --jobs 16
+#   squishlings evolve jobs/proto_cable.yaml --check 3 --jobs 16
+scenario: ../squishlings/creatures/base.yaml
+backend: mujoco
+genome:
+  encoding: sticks
+  tissues: [ecoflex_00_30, dragon_skin_10]
+  muscle: {type: cable, groups: 4, frequency: [0.5 Hz, 3 Hz], amplitude: [4 mm, 30 mm], stiffness: 100 N/m,
+           washer: 5 MPa, start: 0.3 s}
+  max_segments: 10
+  length: [16 mm, 60 mm]
+  radius: [6 mm, 14 mm]
+  mesh_size: 6 mm
+evolution: {method: map_elites, population: 32, offspring: 16, generations: 38, crossover: 0.3, seed: 3}
+archive:
+  descriptors: [limbs, elongation]
+  bins: [6, 5]
+  ranges: [[0, 6], [-1, 3]]
+  per_terrain: true
+terrains:
+  slope: {angle: 8 deg}
+  stairs: {rise: [3 mm, 8 mm], tread: [40 mm, 100 mm], seed: 1}
+fitness: {metric: terrain_mean}
+seeds:
+  - ../squishlings/creatures/sticks/proto_walker.txt
+  - ../squishlings/creatures/sticks/proto_quadruped.txt
+output: ../runs/proto_cable

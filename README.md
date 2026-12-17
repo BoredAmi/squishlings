@@ -141,6 +141,11 @@ creatures on three harder grounds (`squishlings/terrain.py`; softsim 0.2.0's gro
 - **sand:** a soft, damped ground (contact time constant 20 ms: a resting block sinks about 3 mm). This is soft
   contact, not granular physics: no grains, no displaced material.
 
+A fifth ground, **stairs**, is irregular stairs up: steps with random 3–8 mm rises and 40–100 mm treads, the same
+for every creature (fixed seed), climbing along the world axis nearest the creature's heading (softsim's ground boxes
+are axis-aligned). It is not in the default transfer test above; the prototype jobs (`jobs/proto_cable*.yaml`) score
+on it, and `squishlings replay ... --terrain stairs` shows it.
+
 The top 3 of each flat MAP-Elites run (9 per arm), as % of each creature's own flat distance (averages):
 
 | Arm | Slope | Ridges | Sand | Mean distance over the 4 grounds |
@@ -354,7 +359,7 @@ The design notes, the spike, and the problems found while building the soft stic
 | `squishlings/replay.py` | GIF and HTML replays |
 | `tools/claude_bridge.py` | an ollama-compatible endpoint answered by headless Claude Code (the Opus arm) |
 | `squishlings/creatures/` | seeds and champions: voxels (`*.yaml`), soft sticks (`sticks/*.txt`) |
-| `jobs/` | `crawler*.yaml` (voxels), `sticks.yaml` ((μ+λ)), `sticks_map.yaml` (MAP-Elites), `sticks_map_llm.yaml` (MAP-Elites + LLM), `sticks_terrain*.yaml` (on all four grounds) |
+| `jobs/` | `crawler*.yaml` (voxels), `sticks.yaml` ((μ+λ)), `sticks_map.yaml` (MAP-Elites), `sticks_map_llm.yaml` (MAP-Elites + LLM), `sticks_terrain*.yaml` (on all four grounds), `proto_cable*.yaml` (buildable cable creatures: flat, slope, stairs), `proto_leg.yaml` (cable calibration leg) |
 | `spikes/` | the soft-stick feasibility spike |
 
 ## Next

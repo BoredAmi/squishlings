@@ -47,15 +47,36 @@ def test_ridges_leave_the_start_clear():
     assert len(boxes) == 2 * (2 * math.ceil(0.3 / 0.04) + 2)  # lines through the clear square come in two pieces
 
 
+def test_irregular_stairs_climb_along_the_heading():
+    p = terrain.parse({"stairs": {"extent": "0.3 m"}})["stairs"]
+    assert p["rise"] == pytest.approx([0.003, 0.008]) and p["seed"] == 1
+    steps = terrain.stair_steps(p)
+    assert steps == terrain.stair_steps(p)  # same seed, same stairs for every creature
+    rises = np.diff([0.0] + [h for _, _, h in steps])
+    assert (rises >= 0.003).all() and (rises <= 0.008).all() and len(set(np.round(rises, 6))) > 1
+    flat = {"distance_x": -0.01, "distance_y": 0.03, "rest_com_x": 0.1, "rest_com_y": 0.2, "footprint": 0.04}
+    assert terrain.stairs_axis(flat) == (1, 1.0)
+    raw = terrain.apply({}, "stairs", p, flat)
+    boxes = np.array([[*b["center"], *b["half_size"]] for b in raw["ground"]["obstacles"]])
+    assert boxes[:, 1].min() - boxes[0, 4] == pytest.approx(0.2 + 0.045)  # first edge beyond the footprint
+    assert np.allclose(boxes[:, 0], 0.1) and np.allclose(boxes[:, 3], 0.3)  # full width across
+    assert (np.diff(boxes[:, 5]) > 0).all()  # going up
+    assert terrain.score("stairs", {"distance_x": 0.5, "distance_y": -0.02}, flat) == pytest.approx(-0.02)
+    with pytest.raises(terrain.TerrainError, match="low, high"):
+        terrain.parse({"stairs": {"rise": "5 mm"}})
+    assert "irregular stairs (3-8 mm rises" in terrain.describe(terrain.parse({"stairs": None}))
+
+
 def test_evaluate_on_a_resting_block():
     pytest.importorskip("mujoco")
     from softsim.config.loader import apply_overrides, load_yaml
 
     raw = apply_overrides(load_yaml(CREATURES / "base.yaml"), ["simulation.duration=0.3 s", "settle=0.1 s",
                                                                "body.geometry.cells=[[aaa, aaa]]"])
-    s = terrain.evaluate(raw, str(CREATURES), terrain.parse({"slope": None, "ridges": None, "sand": None}))
+    s = terrain.evaluate(raw, str(CREATURES), terrain.parse({"slope": None, "ridges": None, "sand": None,
+                                                                    "stairs": None}))
     assert "error" not in s, s
-    for name in ("slope", "ridges", "sand"):
+    for name in ("slope", "ridges", "sand", "stairs"):
         assert f"{name}/distance" in s and f"{name}/error" not in s
     assert s["footprint"] > 0.01
     assert s["sand/final_max_z"] < s["final_max_z"]  # sinks into the soft ground
